@@ -216,7 +216,19 @@ impl AlertProvider for LpecProvider {
         let posts: Vec<WpPost> = match serde_json::from_slice(&body) {
             Ok(p) => p,
             Err(e) => {
-                errors.push(format!("LPEC JSON parse error ({status}, {content_type}): {e}"));
+                let media_type = content_type.split(';').next().unwrap_or_default().trim();
+                let prefix = String::from_utf8_lossy(&body[..body.len().min(128)]);
+                let prefix = prefix.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+                if media_type.eq_ignore_ascii_case("text/html")
+                    && (prefix.starts_with("<!doctype html") || prefix.starts_with("<html"))
+                {
+                    errors.push(format!(
+                        "LPEC received an HTML page instead of the JSON feed ({status}, {content_type}, {} bytes): {e}",
+                        body.len()
+                    ));
+                } else {
+                    errors.push(format!("LPEC JSON parse error ({status}, {content_type}): {e}"));
+                }
                 return (alerts, errors);
             }
         };

@@ -12,6 +12,8 @@ fn unverified_reason(provider: &str, error: &str) -> Option<&'static str> {
         Some("requires a running Tauri app")
     } else if provider == "veolia_warszawa" && error.contains("veolia api http error: 403") {
         Some("access denied")
+    } else if provider == "lpec" && error.starts_with("lpec received an html page instead of the json feed") {
+        Some("upstream returned HTML instead of JSON")
     } else if is_request_error(&error) {
         Some("request failed")
     } else {
@@ -30,12 +32,17 @@ fn smoke_error_classification() {
         Some("access denied")
     );
     for error in [
+        "LPEC JSON parse error (200 OK, text/html): expected value at line 1 column 1",
         "LPEC JSON parse error: error decoding response body",
         "LPEC HTTP error: 403 Forbidden",
         "HTTP status server error (500 Internal Server Error)",
     ] {
         assert_eq!(unverified_reason("lpec", error), None);
     }
+    assert_eq!(
+        unverified_reason("lpec", "LPEC received an HTML page instead of the JSON feed (200 OK, text/html, 512 bytes): expected value at line 1 column 1"),
+        Some("upstream returned HTML instead of JSON")
+    );
 }
 
 #[tokio::test]

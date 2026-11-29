@@ -54,7 +54,7 @@ describe('stoen source reader', () => {
         });
     });
 
-    it('does not invent a locality when the public response only supplies a street', async () => {
+    it('uses the Warsaw service area when the public response only supplies a street', async () => {
         const result = await readCurrentSample(contextFor([{
             id: 38,
             outageStart: '2026-12-01 08:00:00',
@@ -62,8 +62,10 @@ describe('stoen source reader', () => {
             addresses: [{ streetName: 'ul. Grzybowska', houseNumbers: '1, 2, 10' }],
         }]));
 
-        expect(result.kind).toBe('no-sample');
-        expect(result.reason).toContain('no locality was inferred');
+        expect(result).toMatchObject({
+            kind: 'sample',
+            sample: { locality: 'Warszawa', localityIsProviderScoped: true, street: 'ul. Grzybowska' },
+        });
     });
 
     it('reports an unexpected response shape as unreadable', async () => {

@@ -68,16 +68,11 @@ export async function readCurrentSample(context) {
     if (outages.length === 0) return { kind: 'no-sample', reason: 'Stoen has no current planned notices in its public list.' };
 
     let normalizationError = null;
-    let streetWithoutLocality = false;
     for (const outage of outages) {
         const addresses = Array.isArray(outage?.addresses) ? outage.addresses : [];
         const address = addresses.find((entry) => explicitStreet(entry));
         if (!address) continue;
         const locality = explicitLocality(outage, address);
-        if (!locality) {
-            streetWithoutLocality = true;
-            continue;
-        }
 
         const sourceStartRaw = clean(outage.outageStart);
         const sourceEndRaw = clean(outage.outageEnd);
@@ -98,7 +93,9 @@ export async function readCurrentSample(context) {
             kind: 'sample',
             sample: {
                 noticeKey: `stoen:${String(outage.id ?? `${start.instant}:${explicitStreet(address)}`)}`,
-                locality,
+                // Awaria scopes Stoen to Warszawa.
+                locality: locality || 'Warszawa',
+                localityIsProviderScoped: !locality,
                 street: explicitStreet(address),
                 sourceMessage: clean(outage.comment),
                 sourceStartRaw,
@@ -112,9 +109,6 @@ export async function readCurrentSample(context) {
 
     if (normalizationError) {
         return { kind: 'unreadable', reason: `Stoen notice has an unsupported explicit interval: ${normalizationError.message}` };
-    }
-    if (streetWithoutLocality) {
-        return { kind: 'no-sample', reason: 'Stoen lists streets without an explicit locality, so no locality was inferred for the test address.' };
     }
     return { kind: 'no-sample', reason: 'Stoen has no current notice with a locality, street, and explicit start and end times.' };
 }
