@@ -9,9 +9,11 @@ node_modules/
 .git/
 .github/
 coverage/
+test-results/
 
 # Tauri/Rust targets
 src-tauri/target/
+src-tauri/target_*/
 
 # Android build outputs and intermediate files
 src-tauri/gen/android/.gradle/

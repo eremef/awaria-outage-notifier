@@ -29,6 +29,8 @@ struct RssItem {
     title: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    encoded: Option<String>,
 }
 
 fn normalize_polish(text: &str) -> String {
@@ -228,12 +230,22 @@ fn address_matches_notice(text: &str, address: &AddressEntry) -> bool {
 }
 
 fn parse_rss(xml: &str, settings: &Settings) -> Result<Vec<UnifiedAlert>, String> {
-    let rss: RssFeed = quick_xml::de::from_str(xml).map_err(|error| error.to_string())?;
+    // quick-xml's serde reader does not preserve the namespace prefix as a
+    // field name; normalize the WordPress content module element first.
+    let normalized_xml = xml
+        .replace("<content:encoded>", "<encoded>")
+        .replace("</content:encoded>", "</encoded>");
+    let rss: RssFeed = quick_xml::de::from_str(&normalized_xml).map_err(|error| error.to_string())?;
     let mut alerts = Vec::new();
 
     for item in rss.channel.items {
         let title = html_to_text(&item.title);
-        let text = html_to_text(&item.description);
+        let text = html_to_text(
+            item.encoded
+                .as_deref()
+                .filter(|encoded| !encoded.trim().is_empty())
+                .unwrap_or(&item.description),
+        );
         let Some(kind) = outage_kind(&title, &text) else {
             continue;
         };
@@ -422,6 +434,34 @@ mod tests {
             crate::api_logic::deduplicate_alerts(alerts.clone()).len(),
             alerts.len() - 1
         );
+    }
+
+    #[test]
+    fn uses_wordpress_encoded_content_for_street_matching() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+          <channel><item>
+            <title>Przerwa w dostawie wody w dniu 27.11.2026 r. od godziny 8:00 do godziny 12:00.</title>
+            <link>https://mpwik.rzeszow.pl/przerwa/</link>
+            <description><![CDATA[MPWiK Sp. z o.o. w Rzeszowie informuje, w dniu 27.11.2026 r.]]></description>
+            <content:encoded><![CDATA[<p>MPWiK informuje, w dniu 27.11.2026 r. od godziny 8:00 do godziny 12:00 nastąpi przerwa w dostawie wody przy ul. Św. Rocha 245-295.</p>]]></content:encoded>
+          </item></channel>
+        </rss>"#;
+        let alerts = parse_rss(feed, &settings("Rzeszów", "Św. Rocha", 974133, false)).unwrap();
+
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].startDate.as_deref(), Some("2026-11-27T08:00:00"));
+        assert_eq!(alerts[0].endDate.as_deref(), Some("2026-11-27T12:00:00"));
+        assert!(
+            alerts[0]
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("245-295"),
+            "unexpected feed message: {:?}",
+            alerts[0].message
+        );
+        assert_eq!(alerts[0].is_local, Some(true));
     }
 
     #[test]

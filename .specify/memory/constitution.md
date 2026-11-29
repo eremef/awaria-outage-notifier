@@ -1,3 +1,12 @@
+<!--
+Sync Impact Report
+Version change: 1.0.0 -> 1.1.0
+Modified principles: IV. Cross-Surface Consistency (provider catalog authority and generated registries)
+Added sections: None
+Removed sections: None
+Follow-up TODOs: None
+-->
+
 # Awaria Constitution
 
 ## Core Principles
@@ -24,9 +33,12 @@ hide otherwise relevant alerts MUST remain under explicit user control.
 
 ### IV. Cross-Surface Consistency
 The shared alert model and source metadata MUST have consistent meaning across desktop and Android.
-When a provider is exposed through the frontend, widgets, daemon, or Home Assistant add-on, each
-applicable integration MUST be updated or its exclusion documented. User-facing provider names,
-translations, and alert details MUST remain consistent across supported surfaces.
+The provider catalog MUST be the source of truth for provider identity, shared labels, utility,
+defaults, ordering, capabilities, and explicit consumer bindings; generated consumer registries
+MUST stay in sync with it. When a provider is exposed through the frontend, widgets, daemon, or
+Home Assistant add-on, each applicable integration MUST be updated or its exclusion documented.
+User-facing provider names, translations, and alert details MUST remain consistent across
+supported surfaces.
 
 ### V. Small, Reliable Changes
 Changes MUST reuse current routes, stores, models, utilities, and provider patterns where they fit.
@@ -41,6 +53,9 @@ providers from working. This favors dependable behavior and keeps maintenance fo
 - Provider IDs and serialized source names MUST use lowercase `snake_case`. Settings JSON MUST use
   the existing camelCase Serde convention. Preserve upstream API field casing when required and
   normalize provider data into `UnifiedAlert`.
+- Provider metadata MUST be authored in `providers/catalog.json`; generated consumer files MUST be
+  regenerated from it and MUST NOT be hand-edited. Provider fetching, service-area predicates, and
+  source-specific matching remain executable code responsibilities.
 - House-number enforcement MUST remain centralized in `Settings.filter_by_house_no`; provider
   parsers MUST NOT unconditionally reject alerts based on building numbers.
 - Android signing material and other secrets MUST remain outside source control.
@@ -73,4 +88,4 @@ versioning: MAJOR for incompatible principle removals or redefinitions, MINOR fo
 materially expanded requirements, and PATCH for clarifications or non-semantic edits. Reviews MUST
 check the version, amendment rationale, and compliance with the resulting constitution.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-20 | **Last Amended**: 2026-10-20
+**Version**: 1.1.0 | **Ratified**: 2026-10-20 | **Last Amended**: 2026-11-25

@@ -2084,6 +2084,21 @@ async fn teryt_city_has_streets(app: AppHandle, city_id: u64) -> Result<bool, St
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+
+    // This feature is enabled only by the on-demand provider-validation dev runner.
+    // Refuse to launch that build unless it supplies a dedicated app-data directory.
+    #[cfg(all(feature = "provider-validation", not(mobile)))]
+    {
+        use tauri::utils::config::AppDirectoriesOverride;
+        let directory = std::env::var_os("AWARIA_PROVIDER_VALIDATION_APP_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .expect("provider-validation feature requires AWARIA_PROVIDER_VALIDATION_APP_DATA_DIR");
+        assert!(directory.is_absolute(), "provider-validation app-data directory must be absolute");
+        context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(directory));
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
@@ -2127,7 +2142,7 @@ pub fn run() {
             export_settings,
             import_settings
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

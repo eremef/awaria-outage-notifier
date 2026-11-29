@@ -1,6 +1,42 @@
+use app_lib::api_logic::{AddressEntry, Settings};
 use app_lib::get_providers;
-use app_lib::api_logic::{Settings, AddressEntry};
 use app_lib::network_state::NetworkState;
+
+fn is_request_error(error: &str) -> bool {
+    error.contains("error sending request")
+}
+
+fn unverified_reason(provider: &str, error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    if error.contains("requires apphandle") || error.contains("needs an apphandle") {
+        Some("requires a running Tauri app")
+    } else if provider == "veolia_warszawa" && error.contains("veolia api http error: 403") {
+        Some("access denied")
+    } else if is_request_error(&error) {
+        Some("request failed")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn smoke_error_classification() {
+    assert_eq!(
+        unverified_reason("wmk", "WMK: error sending request: connection timed out"),
+        Some("request failed")
+    );
+    assert_eq!(
+        unverified_reason("veolia_warszawa", "Veolia API HTTP error: 403 Forbidden"),
+        Some("access denied")
+    );
+    for error in [
+        "LPEC JSON parse error: error decoding response body",
+        "LPEC HTTP error: 403 Forbidden",
+        "HTTP status server error (500 Internal Server Error)",
+    ] {
+        assert_eq!(unverified_reason("lpec", error), None);
+    }
+}
 
 #[tokio::test]
 #[ignore]
@@ -45,74 +81,41 @@ async fn test_all_live_providers() {
     };
 
     let mut failed_providers = Vec::new();
+    let mut unverified_providers = Vec::new();
 
     for provider in get_providers() {
-        println!("==> Running smoke test for provider: {}", provider.id());
-        
-        let (alerts, errors) = provider.fetch(&client, &client_http1, &settings, None).await;
-
-        if !errors.is_empty() {
-            // WebViews on desktop (PSG/GPEC) require a running Tauri event loop and AppHandle,
-            // which are absent in standalone cargo test runs. We filter these expected errors
-            // since GPEC and PSG are already fully verified inside our Android instrumentation tests.
-            // We also filter out transient network/connection/SSL errors to prevent CI failures when
-            // third-party servers are down or blocking cloud/runner IP addresses.
-            let filtered_errors: Vec<_> = errors.iter()
-                .filter(|err| {
-                    let err_lower = err.to_lowercase();
-                    let is_app_handle = err_lower.contains("requires apphandle") || err_lower.contains("needs an apphandle");
-                    let is_network_error = err_lower.contains("error sending request")
-                        || err_lower.contains("timed out")
-                        || err_lower.contains("connecterror")
-                        || err_lower.contains("connection closed")
-                        || err_lower.contains("connection refused")
-                        || err_lower.contains("ssl")
-                        || err_lower.contains("tls")
-                        || err_lower.contains("certificate")
-                        || err_lower.contains("dns")
-                        || err_lower.contains("resolve")
-                        || err_lower.contains("host")
-                        || err_lower.contains("error decoding response body")
-                        || err_lower.contains("http status");
-                    
-                    !is_app_handle && !is_network_error
-                })
-                .cloned()
-                .collect();
-
-            // Print descriptive warnings for transient network issues
-            for err in &errors {
-                let err_lower = err.to_lowercase();
-                if err_lower.contains("error sending request")
-                    || err_lower.contains("timed out")
-                    || err_lower.contains("connecterror")
-                    || err_lower.contains("connection closed")
-                    || err_lower.contains("connection refused")
-                    || err_lower.contains("ssl")
-                    || err_lower.contains("tls")
-                    || err_lower.contains("certificate")
-                    || err_lower.contains("dns")
-                    || err_lower.contains("resolve")
-                    || err_lower.contains("host")
-                    || err_lower.contains("error decoding response body")
-                    || err_lower.contains("http status")
-                {
-                    println!("  [WARN] {} network connection failed (might be offline or blocking CI IP range): {}", provider.id(), err);
-                }
+        let id = provider.id();
+        println!("==> Running smoke test for provider: {id}");
+        let (mut alerts, mut errors) = provider.fetch(&client, &client_http1, &settings, None).await;
+        if id == "wmk"
+            && !errors.is_empty()
+            && errors.iter().all(|error| is_request_error(error))
+        {
+            for error in &errors {
+                println!("  [RETRY] {id}: {error}");
             }
-
-            if !filtered_errors.is_empty() {
-                println!("  [FAIL] {} reported errors: {:?}", provider.id(), filtered_errors);
-                failed_providers.push(format!("{} -> {:?}", provider.id(), filtered_errors));
-            } else if errors.iter().any(|err| {
-                let err_lower = err.to_lowercase();
-                err_lower.contains("requires apphandle") || err_lower.contains("needs an apphandle")
-            }) {
-                println!("  [OK] {} completed successfully (WebView desktop fallback skipped due to missing AppHandle in CLI).", provider.id());
-            }
-        } else {
-            println!("  [OK] {} completed successfully. Found {} alerts.", provider.id(), alerts.len());
+            (alerts, errors) = provider.fetch(&client, &client_http1, &settings, None).await;
         }
+
+        if errors.is_empty() {
+            println!("  [OK] {id} completed successfully. Found {} alerts.", alerts.len());
+            continue;
+        }
+
+        for error in errors {
+            if let Some(reason) = unverified_reason(&id, &error) {
+                println!("  [UNVERIFIED] {id} ({reason}): {error}");
+                if unverified_providers.last() != Some(&id) {
+                    unverified_providers.push(id.clone());
+                }
+            } else {
+                println!("  [FAIL] {id}: {error}");
+                failed_providers.push(format!("{id}: {error}"));
+            }
+        }
+    }
+    if !unverified_providers.is_empty() {
+        println!("Live verification incomplete for: {}", unverified_providers.join(", "));
     }
 
     assert!(

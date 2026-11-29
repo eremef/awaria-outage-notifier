@@ -19,6 +19,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "live_provider_smoke_tests"
 required-features = ["smoke-tests"]
 
+[[test]]
+name = "provider_validation_pdf_text"
+required-features = ["provider-validation"]
+
 [[bin]]
 name = "awaria-daemon"
 path = "src/bin/awaria_daemon.rs"
@@ -83,3 +87,4 @@ panic = "abort"      # Disables stack unwinding, reducing binary size and compil
 
 [features]
 smoke-tests = []
+provider-validation = []

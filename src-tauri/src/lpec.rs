@@ -1,4 +1,4 @@
-use reqwest::Client;
+use reqwest::{header::CONTENT_TYPE, Client};
 use crate::api_logic::{AlertSource, UnifiedAlert, AlertProvider, Settings};
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
@@ -187,15 +187,36 @@ impl AlertProvider for LpecProvider {
         let res = match client.get(LPEC_URL).send().await {
             Ok(r) => r,
             Err(e) => {
-                errors.push(format!("LPEC reqwest error: {}", e));
+                errors.push(format!("LPEC request error: {e}\n{e:#?}"));
                 return (alerts, errors);
             }
         };
         
-        let posts: Vec<WpPost> = match res.json().await {
+        let status = res.status();
+        let content_type = res
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("unknown")
+            .to_owned();
+        if !status.is_success() {
+            errors.push(format!("LPEC HTTP error: {status} ({content_type})"));
+            return (alerts, errors);
+        }
+
+        let body = match res.bytes().await {
+            Ok(body) => body,
+            Err(e) => {
+                errors.push(format!(
+                    "LPEC response read error ({status}, {content_type}): {e:#?}"
+                ));
+                return (alerts, errors);
+            }
+        };
+        let posts: Vec<WpPost> = match serde_json::from_slice(&body) {
             Ok(p) => p,
             Err(e) => {
-                errors.push(format!("LPEC json parse error: {}", e));
+                errors.push(format!("LPEC JSON parse error ({status}, {content_type}): {e}"));
                 return (alerts, errors);
             }
         };
@@ -275,6 +296,13 @@ impl AlertProvider for LpecProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_feed_requires_a_list_with_valid_posts() {
+        assert!(serde_json::from_slice::<Vec<WpPost>>(b"[]").unwrap().is_empty());
+        assert!(serde_json::from_slice::<Vec<WpPost>>(b"<html>Service unavailable</html>").is_err());
+        assert!(serde_json::from_slice::<Vec<WpPost>>(br#"[{"title":null}]"#).is_err());
+    }
 
     #[test]
     fn test_extract_dates_with_dniu() {

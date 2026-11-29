@@ -2,7 +2,7 @@ use reqwest::Client;
 use crate::api_logic::{AddressEntry, AlertSource, UnifiedAlert, AlertProvider, Settings};
 use async_trait::async_trait;
 use regex::Regex;
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, NaiveDate};
 
 pub const WODOCIAGI_KATOWICE_URL: &str = "https://wodociagi.katowice.pl/rss_woda";
 
@@ -115,10 +115,12 @@ fn parse_notice_schedule(
     termin_re: &Regex,
     time_re: &Regex,
 ) -> (Option<String>, Option<String>) {
-    let date = termin_re
-        .captures(text)
-        .and_then(|caps| NaiveDate::parse_from_str(&caps[1], "%Y-%m-%d").ok())
-        .unwrap_or_else(|| Utc::now().date_naive());
+    let Some(date) = termin_re.captures(text).and_then(|caps| {
+        let normalized_date = caps[1].split_whitespace().collect::<String>();
+        NaiveDate::parse_from_str(&normalized_date, "%Y-%m-%d").ok()
+    }) else {
+        return (None, None);
+    };
 
     let parse_time = |value: &str| {
         let (hour, minute) = value.split_once(['.', ':'])?;
@@ -127,23 +129,23 @@ fn parse_notice_schedule(
         (hour < 24 && minute < 60).then_some((hour, minute))
     };
 
-    if let Some(caps) = time_re.captures(text)
-        && let (Some((start_hour, start_minute)), Some((end_hour, end_minute))) =
-            (parse_time(&caps[1]), parse_time(&caps[2]))
-        {
-            let start = date.and_hms_opt(start_hour, start_minute, 0).unwrap();
-            let mut end = date.and_hms_opt(end_hour, end_minute, 0).unwrap();
-            if end <= start {
-                end += Duration::hours(24);
-            }
-            return (
-                Some(start.format("%Y-%m-%dT%H:%M:%S").to_string()),
-                Some(end.format("%Y-%m-%dT%H:%M:%S").to_string()),
-            );
-        }
-
-    let start = date.and_hms_opt(0, 0, 0).unwrap();
-    let end = start + Duration::hours(24);
+    let Some(caps) = time_re.captures(text) else {
+        return (None, None);
+    };
+    let (Some((start_hour, start_minute)), Some((end_hour, end_minute))) =
+        (parse_time(&caps[1]), parse_time(&caps[2]))
+    else {
+        return (None, None);
+    };
+    let Some(start) = date.and_hms_opt(start_hour, start_minute, 0) else {
+        return (None, None);
+    };
+    let Some(mut end) = date.and_hms_opt(end_hour, end_minute, 0) else {
+        return (None, None);
+    };
+    if end <= start {
+        end += Duration::hours(24);
+    }
     (
         Some(start.format("%Y-%m-%dT%H:%M:%S").to_string()),
         Some(end.format("%Y-%m-%dT%H:%M:%S").to_string()),
@@ -218,7 +220,7 @@ impl AlertProvider for KatowickieWodociagiProvider {
                     .collect();
 
                 let mut alerts = Vec::new();
-                let termin_re = Regex::new(r"Termin:\s*(\d{4}-\d{2}-\d{2})").unwrap();
+                let termin_re = Regex::new(r"Termin:\s*(\d{4}-\d{2}-\s*\d{2})").unwrap();
                 let time_re = Regex::new(
                     r"(?i)Orientacyjny\s+czas\s+wystąpienia\s+zakłóceń:\s*(?:godz\.?\s*)?(\d{1,2}[.:]\d{2})\s*[-–—]\s*(\d{1,2}[.:]\d{2})",
                 ).unwrap();
@@ -310,5 +312,49 @@ mod tests {
         };
         let regex_mismatch = CompiledWodociagiRegex::new(&addr_mismatch);
         assert!(!regex_mismatch.is_match(text));
+    }
+
+    #[test]
+    fn parses_a_split_iso_date_without_falling_back_to_today() {
+        let termin_re = Regex::new(r"Termin:\s*(\d{4}-\d{2}-\s*\d{2})").unwrap();
+        let time_re = Regex::new(
+            r"(?i)Orientacyjny\s+czas\s+wystąpienia\s+zakłóceń:\s*(?:godz\.?\s*)?(\d{1,2}[.:]\d{2})\s*[-–—]\s*(\d{1,2}[.:]\d{2})",
+        )
+        .unwrap();
+
+        let parsed = parse_notice_schedule(
+            "Termin: 2026-11- 27 Orientacyjny czas wystąpienia zakłóceń: godz. 07.00 – 15.00",
+            &termin_re,
+            &time_re,
+        );
+
+        assert_eq!(parsed.0.as_deref(), Some("2026-11-27T07:00:00"));
+        assert_eq!(parsed.1.as_deref(), Some("2026-11-27T15:00:00"));
+    }
+
+    #[test]
+    fn leaves_times_absent_when_the_source_does_not_supply_a_parseable_date_and_range() {
+        let termin_re = Regex::new(r"Termin:\s*(\d{4}-\d{2}-\s*\d{2})").unwrap();
+        let time_re = Regex::new(
+            r"(?i)Orientacyjny\s+czas\s+wystąpienia\s+zakłóceń:\s*(?:godz\.?\s*)?(\d{1,2}[.:]\d{2})\s*[-–—]\s*(\d{1,2}[.:]\d{2})",
+        )
+        .unwrap();
+
+        assert_eq!(
+            parse_notice_schedule(
+                "Orientacyjny czas wystąpienia zakłóceń: godz. 07.00 – 15.00",
+                &termin_re,
+                &time_re,
+            ),
+            (None, None),
+        );
+        assert_eq!(
+            parse_notice_schedule(
+                "Termin: 2026-11-27 Orientacyjny czas wystąpienia zakłóceń: do godzin popołudniowych",
+                &termin_re,
+                &time_re,
+            ),
+            (None, None),
+        );
     }
 }

@@ -116,7 +116,15 @@ impl CompiledWmkRegex {
 
 pub async fn fetch_wmk_alerts(client: &Client) -> Result<Vec<WmkItem>, String> {
     let url = "https://wodociagi.krakow.pl/pl/aktualnosci/awarie-i-informacje-o-wylaczeniach-wody";
-    let res = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let res = client.get(url).send().await.map_err(|error| {
+        let mut message = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(error) = cause {
+            message.push_str(&format!(": {error}"));
+            cause = error.source();
+        }
+        message
+    })?;
 
     if !res.status().is_success() {
         return Err(format!("WMK HTTP error: {}", res.status()));

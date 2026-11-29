@@ -251,13 +251,10 @@ pub async fn fetch_veolia_alerts_for_street(
         return Err(format!("Veolia API HTTP error: {}", res.status()));
     }
 
-    let bytes = match res.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            log::warn!("Veolia API decoding error (treating as empty): {}", e);
-            return Ok(Vec::new());
-        }
-    };
+    let bytes = res
+        .bytes()
+        .await
+        .map_err(|error| format!("Veolia API response read error: {error:#?}"))?;
     let text = String::from_utf8_lossy(&bytes);
     if text.trim().is_empty() {
         return Ok(Vec::new());
