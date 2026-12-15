@@ -6,6 +6,14 @@ fn is_request_error(error: &str) -> bool {
     error.contains("error sending request")
 }
 
+fn provider_names(providers: &[String]) -> String {
+    if providers.is_empty() {
+        "none".to_string()
+    } else {
+        providers.join(", ")
+    }
+}
+
 fn unverified_reason(provider: &str, error: &str) -> Option<&'static str> {
     let error = error.to_ascii_lowercase();
     if error.contains("requires apphandle") || error.contains("needs an apphandle") {
@@ -100,7 +108,9 @@ async fn test_all_live_providers() {
         ..Default::default()
     };
 
-    let mut failed_providers = Vec::new();
+    let mut ok_providers = Vec::new();
+    let mut failed_provider_ids = Vec::new();
+    let mut failed_provider_errors = Vec::new();
     let mut unverified_providers = Vec::new();
 
     for provider in get_providers() {
@@ -119,28 +129,51 @@ async fn test_all_live_providers() {
 
         if errors.is_empty() {
             println!("  [OK] {id} completed successfully. Found {} alerts.", alerts.len());
+            ok_providers.push(id);
             continue;
         }
 
+        let mut provider_has_failure = false;
+        let mut provider_has_unverified_error = false;
         for error in errors {
             if let Some(reason) = unverified_reason(&id, &error) {
                 println!("  [UNVERIFIED] {id} ({reason}): {error}");
-                if unverified_providers.last() != Some(&id) {
-                    unverified_providers.push(id.clone());
-                }
+                provider_has_unverified_error = true;
             } else {
                 println!("  [FAIL] {id}: {error}");
-                failed_providers.push(format!("{id}: {error}"));
+                failed_provider_errors.push(format!("{id}: {error}"));
+                provider_has_failure = true;
             }
         }
-    }
-    if !unverified_providers.is_empty() {
-        println!("Live verification incomplete for: {}", unverified_providers.join(", "));
+
+        if provider_has_failure {
+            failed_provider_ids.push(id);
+        } else if provider_has_unverified_error {
+            unverified_providers.push(id);
+        }
     }
 
+    let total_providers =
+        ok_providers.len() + unverified_providers.len() + failed_provider_ids.len();
+    println!(
+        "Live provider smoke summary: total={total_providers}, OK={}, UNVERIFIED={}, FAIL={}",
+        ok_providers.len(),
+        unverified_providers.len(),
+        failed_provider_ids.len()
+    );
+    println!("  OK providers: {}", provider_names(&ok_providers));
+    println!(
+        "  UNVERIFIED providers: {}",
+        provider_names(&unverified_providers)
+    );
+    println!(
+        "  FAIL providers: {}",
+        provider_names(&failed_provider_ids)
+    );
+
     assert!(
-        failed_providers.is_empty(),
+        failed_provider_errors.is_empty(),
         "The following providers failed live integrity check:\n{}",
-        failed_providers.join("\n")
+        failed_provider_errors.join("\n")
     );
 }
