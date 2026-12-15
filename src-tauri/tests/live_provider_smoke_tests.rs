@@ -10,7 +10,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const MAX_CONCURRENT_PROVIDER_FETCHES: usize = 3;
+const MAX_CONCURRENT_PROVIDER_FETCHES: usize = 5;
 
 struct ProviderFetchResult {
     id: String,
