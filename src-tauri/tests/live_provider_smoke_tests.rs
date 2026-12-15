@@ -1,6 +1,68 @@
-use app_lib::api_logic::{AddressEntry, Settings};
+use app_lib::api_logic::{AddressEntry, AlertProvider, AlertSource, Settings, UnifiedAlert};
 use app_lib::get_providers;
 use app_lib::network_state::NetworkState;
+use async_trait::async_trait;
+use futures::{Stream, StreamExt, stream};
+use reqwest::Client;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+
+const MAX_CONCURRENT_PROVIDER_FETCHES: usize = 3;
+
+struct ProviderFetchResult {
+    id: String,
+    alert_count: usize,
+    errors: Vec<String>,
+    elapsed: Duration,
+}
+
+fn provider_fetches<'a>(
+    providers: Vec<Box<dyn AlertProvider>>,
+    client: &'a Client,
+    client_http1: &'a Client,
+    settings: &'a Settings,
+    log_progress: bool,
+) -> impl Stream<Item = ProviderFetchResult> + 'a {
+    stream::iter(providers)
+        .map(move |provider| {
+            let client = client;
+            let client_http1 = client_http1;
+            let settings = settings;
+            let log_progress = log_progress;
+            async move {
+                let id = provider.id();
+                if log_progress {
+                    println!("==> Running smoke test for provider: {id}");
+                }
+                let started = Instant::now();
+                let (mut alerts, mut errors) =
+                    provider.fetch(client, client_http1, settings, None).await;
+
+                if id == "wmk"
+                    && !errors.is_empty()
+                    && errors.iter().all(|error| is_request_error(error))
+                {
+                    if log_progress {
+                        for error in &errors {
+                            println!("  [RETRY] {id}: {error}");
+                        }
+                    }
+                    (alerts, errors) = provider.fetch(client, client_http1, settings, None).await;
+                }
+
+                ProviderFetchResult {
+                    id,
+                    alert_count: alerts.len(),
+                    errors,
+                    elapsed: started.elapsed(),
+                }
+            }
+        })
+        .buffer_unordered(MAX_CONCURRENT_PROVIDER_FETCHES)
+}
 
 fn is_request_error(error: &str) -> bool {
     error.contains("error sending request")
@@ -66,6 +128,65 @@ fn smoke_error_classification() {
     );
 }
 
+struct ConcurrencyProbeProvider {
+    id: String,
+    active_fetches: Arc<AtomicUsize>,
+    peak_fetches: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl AlertProvider for ConcurrencyProbeProvider {
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn source(&self) -> AlertSource {
+        AlertSource::Enea
+    }
+
+    async fn fetch(
+        &self,
+        _client: &Client,
+        _client_http1: &Client,
+        _settings: &Settings,
+        _app_handle: Option<&tauri::AppHandle>,
+    ) -> (Vec<UnifiedAlert>, Vec<String>) {
+        let active = self.active_fetches.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak_fetches.fetch_max(active, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        self.active_fetches.fetch_sub(1, Ordering::SeqCst);
+        (Vec::new(), Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn provider_fetches_are_parallel_but_bounded() {
+    let active_fetches = Arc::new(AtomicUsize::new(0));
+    let peak_fetches = Arc::new(AtomicUsize::new(0));
+    let providers = (0..9)
+        .map(|index| {
+            Box::new(ConcurrencyProbeProvider {
+                id: format!("probe_{index}"),
+                active_fetches: Arc::clone(&active_fetches),
+                peak_fetches: Arc::clone(&peak_fetches),
+            }) as Box<dyn AlertProvider>
+        })
+        .collect();
+    let client = Client::new();
+    let settings = Settings::default();
+
+    let results = provider_fetches(providers, &client, &client, &settings, false)
+        .collect::<Vec<_>>()
+        .await;
+
+    assert_eq!(results.len(), 9);
+    assert_eq!(
+        peak_fetches.load(Ordering::SeqCst),
+        MAX_CONCURRENT_PROVIDER_FETCHES
+    );
+    assert_eq!(active_fetches.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 #[ignore]
 async fn test_all_live_providers() {
@@ -112,30 +233,25 @@ async fn test_all_live_providers() {
     let mut failed_provider_ids = Vec::new();
     let mut failed_provider_errors = Vec::new();
     let mut unverified_providers = Vec::new();
+    let suite_started = Instant::now();
 
-    for provider in get_providers() {
-        let id = provider.id();
-        println!("==> Running smoke test for provider: {id}");
-        let (mut alerts, mut errors) = provider.fetch(&client, &client_http1, &settings, None).await;
-        if id == "wmk"
-            && !errors.is_empty()
-            && errors.iter().all(|error| is_request_error(error))
-        {
-            for error in &errors {
-                println!("  [RETRY] {id}: {error}");
-            }
-            (alerts, errors) = provider.fetch(&client, &client_http1, &settings, None).await;
-        }
-
-        if errors.is_empty() {
-            println!("  [OK] {id} completed successfully. Found {} alerts.", alerts.len());
+    let mut provider_runs =
+        provider_fetches(get_providers(), &client, &client_http1, &settings, true);
+    while let Some(run) = provider_runs.next().await {
+        let id = run.id;
+        if run.errors.is_empty() {
+            println!(
+                "  [OK] {id} completed successfully. Found {} alerts ({:.2}s).",
+                run.alert_count,
+                run.elapsed.as_secs_f64()
+            );
             ok_providers.push(id);
             continue;
         }
 
         let mut provider_has_failure = false;
         let mut provider_has_unverified_error = false;
-        for error in errors {
+        for error in run.errors {
             if let Some(reason) = unverified_reason(&id, &error) {
                 println!("  [UNVERIFIED] {id} ({reason}): {error}");
                 provider_has_unverified_error = true;
@@ -147,19 +263,24 @@ async fn test_all_live_providers() {
         }
 
         if provider_has_failure {
-            failed_provider_ids.push(id);
+            failed_provider_ids.push(id.clone());
         } else if provider_has_unverified_error {
-            unverified_providers.push(id);
+            unverified_providers.push(id.clone());
         }
+        println!("  [TIME] {id} completed in {:.2}s.", run.elapsed.as_secs_f64());
     }
 
+    ok_providers.sort_unstable();
+    unverified_providers.sort_unstable();
+    failed_provider_ids.sort_unstable();
     let total_providers =
         ok_providers.len() + unverified_providers.len() + failed_provider_ids.len();
     println!(
-        "Live provider smoke summary: total={total_providers}, OK={}, UNVERIFIED={}, FAIL={}",
+        "Live provider smoke summary: total={total_providers}, OK={}, UNVERIFIED={}, FAIL={}, elapsed={:.2}s, concurrency={MAX_CONCURRENT_PROVIDER_FETCHES}",
         ok_providers.len(),
         unverified_providers.len(),
-        failed_provider_ids.len()
+        failed_provider_ids.len(),
+        suite_started.elapsed().as_secs_f64()
     );
     println!("  OK providers: {}", provider_names(&ok_providers));
     println!(
