@@ -339,7 +339,7 @@ abstract class BaseWidgetProvider : AppWidgetProvider() {
             })
         }
         prefs.edit {
-            snapshots.forEach { (oldId, _, values) -> values.forEach { (key, _) -> remove(key) } }
+            snapshots.forEach { (_, _, values) -> values.forEach { (key, _) -> remove(key) } }
             snapshots.forEach { (_, newId, values) ->
                 values.forEach { (key, value) ->
                     val newKey = key.substringBeforeLast('_') + "_" + newId

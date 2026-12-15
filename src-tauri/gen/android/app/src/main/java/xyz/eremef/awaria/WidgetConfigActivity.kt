@@ -9,7 +9,6 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.util.TypedValue
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -67,7 +66,6 @@ class WidgetConfigActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setResult(RESULT_CANCELED)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContentView(R.layout.widget_config)
         applyInsets()
         bindViews()
@@ -158,8 +156,17 @@ class WidgetConfigActivity : ComponentActivity() {
         val right = root.paddingRight
         val bottom = root.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(left + bars.left, top + bars.top, right + bars.right, bottom + bars.bottom)
+            val safeInsets = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(
+                left + safeInsets.left,
+                top + safeInsets.top,
+                right + safeInsets.right,
+                bottom + safeInsets.bottom
+            )
             insets
         }
         listOf(
@@ -181,6 +188,7 @@ class WidgetConfigActivity : ComponentActivity() {
         enabledHeading = findViewById(R.id.enabled_providers_heading)
         otherHeading = findViewById(R.id.other_providers_heading)
         addressHelp = findViewById(R.id.address_help)
+        addressHelp.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         configError = findViewById(R.id.config_error)
         confirmButton = findViewById(R.id.btn_confirm)
         progress = findViewById(R.id.config_progress)
@@ -376,7 +384,6 @@ class WidgetConfigActivity : ComponentActivity() {
         val noActive = !settingsUnavailable && active.isEmpty()
         if (settingsUnavailable) {
             addressHelp.text = getString(R.string.widget_config_settings_unavailable)
-            addressHelp.announceForAccessibility(addressHelp.text)
             confirmButton.isEnabled = false
             return
         }
@@ -558,7 +565,6 @@ class WidgetConfigActivity : ComponentActivity() {
         val valid = isSelectionValid() &&
             (widgetKind != WidgetKind.SINGLE || SingleProviderCatalog.find(selectedProviderId) != null)
         if (!valid) {
-            addressHelp.announceForAccessibility(addressHelp.text)
             updateConfirmState()
         }
         return valid

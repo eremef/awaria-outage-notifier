@@ -10,6 +10,8 @@ fn unverified_reason(provider: &str, error: &str) -> Option<&'static str> {
     let error = error.to_ascii_lowercase();
     if error.contains("requires apphandle") || error.contains("needs an apphandle") {
         Some("requires a running Tauri app")
+    } else if provider == "pge" && error.contains("pge response body read error:") {
+        Some("response body could not be read")
     } else if provider == "veolia_warszawa" && error.contains("veolia api http error: 403") {
         Some("access denied")
     } else if provider == "lpec" && error.starts_with("lpec received an html page instead of the json feed") {
@@ -30,6 +32,17 @@ fn smoke_error_classification() {
     assert_eq!(
         unverified_reason("veolia_warszawa", "Veolia API HTTP error: 403 Forbidden"),
         Some("access denied")
+    );
+    assert_eq!(
+        unverified_reason("pge", "PGE: PGE response body read error: unexpected EOF"),
+        Some("response body could not be read")
+    );
+    assert_eq!(
+        unverified_reason(
+            "pge",
+            "PGE: PGE JSON parse error (9 bytes, application/json): expected value"
+        ),
+        None
     );
     for error in [
         "LPEC JSON parse error (200 OK, text/html): expected value at line 1 column 1",

@@ -90,7 +90,22 @@ async fn fetch_pge_outages_once(client: &Client, base_url: &str) -> Result<Vec<P
         return Err(format!("PGE HTTP error: {}", res.status()));
     }
 
-    let mut data: Vec<PgeOutage> = res.json().await.map_err(|e| e.to_string())?;
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unknown content type")
+        .to_string();
+    let body = res
+        .bytes()
+        .await
+        .map_err(|error| format!("PGE response body read error: {error:?}"))?;
+    let mut data: Vec<PgeOutage> = serde_json::from_slice(&body).map_err(|error| {
+        format!(
+            "PGE JSON parse error ({} bytes, {content_type}): {error}",
+            body.len()
+        )
+    })?;
     data.retain(|outage| outage.revoked != Some(true));
     Ok(data)
 }
@@ -488,6 +503,30 @@ mod tests {
 
         assert_eq!(error, "PGE HTTP error: 404 Not Found");
         unavailable.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_fetch_pge_reports_malformed_json_with_response_context() {
+        let mut server = mockito::Server::new_async().await;
+        let malformed = server
+            .mock("GET", "/api/power-outage")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id":}]"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let error = fetch_pge_outages_once(
+            &Client::new(),
+            &format!("{}/api/power-outage", server.url()),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.starts_with("PGE JSON parse error (9 bytes, application/json):"));
+        malformed.assert_async().await;
     }
 
     #[tokio::test]

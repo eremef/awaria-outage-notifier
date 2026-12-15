@@ -733,8 +733,8 @@ object PsgWebViewFetcher {
             val matcher = rangePattern.matcher(specLower)
             var matchedInRange = false
             while (matcher.find()) {
-                val start = matcher.group(1).toIntOrNull()
-                val end = matcher.group(2).toIntOrNull()
+                val start = matcher.group(1)?.toIntOrNull()
+                val end = matcher.group(2)?.toIntOrNull()
                 if (start != null && end != null) {
                     val min = Math.min(start, end)
                     val max = Math.max(start, end)

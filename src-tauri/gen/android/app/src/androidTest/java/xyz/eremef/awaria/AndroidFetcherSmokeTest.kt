@@ -41,7 +41,7 @@ class AndroidFetcherSmokeTest {
             System.err.println("[WARN] PSG WebView Scraper returned null (might be offline or blocking CI IP range). Skipping assertions.")
             return
         }
-        assertTrue("PSG HTML should contain standard outage keywords", resultHtml!!.contains("Wykaz wyłączeń") || resultHtml!!.contains("Przerwy"))
+        assertTrue("PSG HTML should contain standard outage keywords", resultHtml.contains("Wykaz wyłączeń") || resultHtml.contains("Przerwy"))
     }
 
     @Test
@@ -60,6 +60,6 @@ class AndroidFetcherSmokeTest {
             System.err.println("[WARN] GPEC WebView Scraper returned null (might be offline or blocking CI IP range). Skipping assertions.")
             return
         }
-        assertTrue("GPEC HTML should not be empty", resultHtml!!.trim().isNotEmpty())
+        assertTrue("GPEC HTML should not be empty", resultHtml.trim().isNotEmpty())
     }
 }
