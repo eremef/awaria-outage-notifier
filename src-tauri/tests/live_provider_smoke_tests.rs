@@ -38,20 +38,9 @@ fn provider_fetches<'a>(
                     println!("==> Running smoke test for provider: {id}");
                 }
                 let started = Instant::now();
-                let (mut alerts, mut errors) =
+                // Provider fetch methods own their retry policies; avoid multiplying them here.
+                let (alerts, errors) =
                     provider.fetch(client, client_http1, settings, None).await;
-
-                if id == "wmk"
-                    && !errors.is_empty()
-                    && errors.iter().all(|error| is_request_error(error))
-                {
-                    if log_progress {
-                        for error in &errors {
-                            println!("  [RETRY] {id}: {error}");
-                        }
-                    }
-                    (alerts, errors) = provider.fetch(client, client_http1, settings, None).await;
-                }
 
                 ProviderFetchResult {
                     id,
@@ -132,6 +121,8 @@ struct ConcurrencyProbeProvider {
     id: String,
     active_fetches: Arc<AtomicUsize>,
     peak_fetches: Arc<AtomicUsize>,
+    fetch_count: Arc<AtomicUsize>,
+    return_request_error: bool,
 }
 
 #[async_trait]
@@ -151,11 +142,17 @@ impl AlertProvider for ConcurrencyProbeProvider {
         _settings: &Settings,
         _app_handle: Option<&tauri::AppHandle>,
     ) -> (Vec<UnifiedAlert>, Vec<String>) {
+        self.fetch_count.fetch_add(1, Ordering::SeqCst);
         let active = self.active_fetches.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak_fetches.fetch_max(active, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(25)).await;
         self.active_fetches.fetch_sub(1, Ordering::SeqCst);
-        (Vec::new(), Vec::new())
+        let errors = if self.return_request_error {
+            vec!["WMK: error sending request: timed out".to_string()]
+        } else {
+            Vec::new()
+        };
+        (Vec::new(), errors)
     }
 }
 
@@ -163,12 +160,15 @@ impl AlertProvider for ConcurrencyProbeProvider {
 async fn provider_fetches_are_parallel_but_bounded() {
     let active_fetches = Arc::new(AtomicUsize::new(0));
     let peak_fetches = Arc::new(AtomicUsize::new(0));
+    let fetch_count = Arc::new(AtomicUsize::new(0));
     let providers = (0..9)
         .map(|index| {
             Box::new(ConcurrencyProbeProvider {
                 id: format!("probe_{index}"),
                 active_fetches: Arc::clone(&active_fetches),
                 peak_fetches: Arc::clone(&peak_fetches),
+                fetch_count: Arc::clone(&fetch_count),
+                return_request_error: false,
             }) as Box<dyn AlertProvider>
         })
         .collect();
@@ -185,6 +185,31 @@ async fn provider_fetches_are_parallel_but_bounded() {
         MAX_CONCURRENT_PROVIDER_FETCHES
     );
     assert_eq!(active_fetches.load(Ordering::SeqCst), 0);
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 9);
+}
+
+#[tokio::test]
+async fn provider_fetch_stream_does_not_repeat_wmk_retries() {
+    let active_fetches = Arc::new(AtomicUsize::new(0));
+    let peak_fetches = Arc::new(AtomicUsize::new(0));
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let provider = Box::new(ConcurrencyProbeProvider {
+        id: "wmk".to_string(),
+        active_fetches,
+        peak_fetches,
+        fetch_count: Arc::clone(&fetch_count),
+        return_request_error: true,
+    }) as Box<dyn AlertProvider>;
+    let client = Client::new();
+    let settings = Settings::default();
+
+    let results = provider_fetches(vec![provider], &client, &client, &settings, false)
+        .collect::<Vec<_>>()
+        .await;
+
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].errors.len(), 1);
 }
 
 #[tokio::test]
